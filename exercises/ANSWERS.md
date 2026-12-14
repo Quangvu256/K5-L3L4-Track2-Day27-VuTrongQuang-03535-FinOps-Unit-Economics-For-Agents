@@ -1,53 +1,53 @@
 # Bài làm Ngày 27 · FinOps
 
-Họ tên:
-Mã sinh viên:
+Họ tên: Vũ Trọng Quang
+Mã sinh viên: 2A202603535
 
 > Trả lời ngắn gọn, dẫn số liệu bạn chạy được. Câu hỏi đầy đủ nằm trong README của từng bài.
 
 ## Bài 1 · Unit economics
 
-1. 
-2. 
-3. 
+1. Per call: B (Haiku `$0.0005/call`) rẻ hơn A (Sonnet `$0.0100/call`) **20.0 lần**. Tuy nhiên per resolved ticket: B (`$0.6486`) đắt hơn A (`$0.1652`) **3.93 lần**. Term chiếm phần lớn cost của B là **human escalation cost** (`30 × $1.50 = $45.00` trên tổng `$45.40`, chiếm **99.1%** tổng chi phí).
+2. Đặt `human_cost_usd = h`: tổng cost A (100 ticket, 92 resolved, 8 escalate) là `3.2 + 8h`, tổng cost B (100 ticket, 70 resolved, 30 escalate) là `0.4 + 30h`. Giải `(3.2 + 8h)/92 = (0.4 + 30h)/70` cho **`h ≈ $0.0851/ticket`** (`$0.085091`). Chỉ khi chi phí escalation sang người xuống dưới ~$0.085/ticket thì B mới rẻ hơn A.
+3. Đo theo `"requests served"` hoặc `"per token"` bỏ qua **số vòng lặp/retry**, **resolution rate**, và **chi phí downstream** (tool calls + human escalation). Một model rẻ per token nhưng thất bại nhiều hoặc lặp nhiều bước sẽ đẩy chi phí thực trên mỗi kết quả thành công (`cost per resolved ticket`) lên cao gấp nhiều lần.
 
 ## Bài 2 · Visibility & attribution
 
-1. 
-2. 
-3. 
+1. Tenant tốn nhất trên môi trường `prod` là **`acme`** với **`$0.1320`** (**40.8%** tổng spend prod `$0.3237`). Nhóm **`(untagged)`** chiếm **`$0.0270`** (**8.3%**, đến từ `req-012` không có `tenant`/`team_id`) và spend prod thiếu tag bắt buộc chiếm **5.8%** (`req-007` thiếu `user_id`, `req-008` thiếu `feature`). Phần không gắn tag này làm bảng phân bổ bị thiếu chính xác (không quy trách nhiệm được cho tenant/feature thật sự tiêu tốn).
+2. Luật ở gateway: (a) tách `user_id`/`tenant` tự động từ auth token (JWT/API key mapping) thay vì tin payload client gửi lên; (b) với `env:prod`, yêu cầu bắt buộc `feature` trong whitelist enum (nếu thiếu có thể chạy chế độ `warn/shadow` + gắn cảnh báo trong giai đoạn chuyển tiếp, sau đó trả `400 Bad Request` ở gateway); cho phép default `feature` hoặc miễn kiểm ở `env:dev`/`staging` để không chặn nhầm request thử nghiệm hợp lệ.
+3. Nên bắt đầu bằng **showback** (báo cáo minh bạch theo tenant/feature trước, chưa trừ tiền thật). Rủi ro lớn nhất nếu bật **chargeback** ngay khi tỷ lệ unattributed/untagged còn ~5.8%–8.3% là các team sẽ tranh cãi số liệu, mất niềm tin vào hệ thống FinOps, hoặc tìm cách lách tag / gọi API trực tiếp ngoài gateway để né bill.
 
 ## Bài 3 · Routing & cascade theo Pareto
 
-1. 
-2. 
-3. 
-4. 
+1. Với eval gate `90%`, ngưỡng được chọn là **`0.6`** (escalation rate `17.4%`, resolution rate **`90.5%`**, cost **`$0.00199/resolved`**). So với baseline 100% Sonnet (`98.3%` resolved, `$0.00819/resolved`), cascade tiết kiệm được **`75.6%`** cost per resolved ticket.
+2. Khi chạy lại với `human_cost_usd = 1.5`, ngưỡng tối ưu nhảy lên **`1.0`** (`resolution 98.3%`, `$0.03454/resolved`; trong khi `th=0.6` vọt lên `$0.15945/resolved`). Vì mỗi ticket fail phải chịu `$1.50` — đắt gấp ~180 lần một lần gọi Sonnet (`~$0.008`) — nên bất kỳ ticket nào không được giải quyết sẽ phá hỏng toàn bộ khoản tiết kiệm token, buộc hệ thống phải tối đa hóa resolution rate bằng cách escalate hết lên Sonnet (và ở `th=1.0`, cascade `$0.03454` thậm chí đắt hơn gọi thẳng Sonnet `$0.03413` vì mất thêm tiền gọi Haiku).
+3. Ở ngưỡng **`1.0`** (với `human_cost_usd=0`), cascade có `total_cost = $8.4493` (`$0.00860/resolved`), đắt hơn gọi thẳng Sonnet (`$8.0470`, `$0.00819/resolved`). Cơ chế: mọi ticket bị escalate đều phải **trả cả hai lần call** (Haiku + Sonnet); khi tỷ lệ escalate tiến tới 100%, khoản phí Haiku trở thành 100% phụ phí (overhead) cộng thêm vào chi phí Sonnet mà không cứu được request nào khỏi phải gọi Sonnet.
+4. Trước khi đưa vào production cần kiểm thêm: (a) phân phối traffic và độ dài token thực tế (tập eval giả lập 70% dễ / 30% khó có thể lệch `data drift`); (b) độ hiệu chuẩn (`calibration`) của `small_confidence` theo thời gian; (c) **tail latency / TTFT (`p95`)** vì ticket bị escalate phải đợi tuần tự 2 model; (d) chi phí thực tế của lỗi sai / escalation sang người và severity theo từng loại ticket; (e) chạy shadow/canary + qua cut-validation gate trước khi rollout.
 
 ## Bài 4 · Prompt caching
 
-1. 
-2. 
-3. 
-4. (tuỳ chọn)
+1. Điểm hòa vốn cho Sonnet (`CACHE_READ_MULT = 0.05`): với TTL 5 phút (`write = 1.25×`) là **`20.8%`**, với TTL 1 giờ (`write = 2.0×`) là **`51.3%`**. Nên trả thêm cho TTL 1 giờ khi traffic theo phiên/prefix thưa hơn 5 phút nhưng vẫn lặp lại trong vòng 1 giờ (khoảng cách giữa các request từ 5–60 phút) **và** tỷ lệ cache hit thực tế vượt ngưỡng `51.3%`.
+2. Prefix cache khớp **exact match tính từ đầu prompt**. Khi đặt `order_id` lên đầu prompt (`[order, system, policy, tools, question]`), chỉ cần 2 request có `order_id` khác nhau thì `shared_prefix_tokens = 0` — toàn bộ phần `system + policy + tools` (8,000 tokens) đứng sau bị vô hiệu hóa hoàn toàn (mô phỏng: `2 hit / 8 miss` do trùng `A1, B2`, các đơn mới miss hết), nhưng hệ thống vẫn phải trả **write premium 1.25×** cho mỗi lần cache miss.
+3. Ở mức hit 80% (`$0.01004/request`), phần output (`500 tokens × $10/MTok = $0.00500`) chiếm **`49.8%`** (gần một nửa) tổng chi phí request. Đòn bẩy tiếp theo để giảm cost là tối ưu **output tokens**: giới hạn `max_tokens`, ép prompt trả lời ngắn gọn/structured output (JSON gọn thay vì giải thích dài), hoặc route/cascade các câu đơn giản sang model nhỏ có giá output rẻ hơn (Haiku `$0.50/MTok` so với Sonnet `$10/MTok`).
+4. (Tuỳ chọn — lab chạy offline, chưa chạy server `llama.cpp` cục bộ): Về nguyên lý KV-cache prefix reuse trên `llama.cpp`, đặt phần ổn định lên đầu giúp tái sử dụng KV cache của toàn bộ 8,000 token prefix nên prefill chỉ cần tính phần suffix (~200 tokens), giảm mạnh **TTFT** và tăng cache hit rate; ngược lại đặt `order_id` lên đầu làm miss KV cache ngay từ token đầu, buộc prefill lại toàn bộ 8,200 tokens ở mỗi đơn mới và làm TTFT tăng tương ứng.
 
 ## Bài 5 · Semantic-cache trap
 
-1. 
-2. 
-3. 
-4. (tuỳ chọn)
+1. Ở ngưỡng `0.85` (không có guard), có **`8` hits** trong đó **`7` false hits**, tương ứng **`false-hit rate = 88%`** (`7/8 = 87.5%`). Một false hit trả nhầm trạng thái đơn hàng, thông tin hoàn tiền, số điện thoại hoặc mã giảm giá của khách hàng/đơn hàng khác — gây mất niềm tin, xử lý sai nghiệp vụ (như hủy nhầm đơn/báo sai phí) và **rủi ro rò rỉ dữ liệu cá nhân (PII)** giữa các user.
+2. Tăng ngưỡng lên `0.95` làm false hits về `0`, nhưng tổng hits cũng tụt về **`0`** (loại sạch toàn bộ `8` cặp **paraphrase** đúng — vì trong thử nghiệm cặp paraphrase cao nhất chỉ đạt `0.924`, thấp hơn các cặp near-miss đạt tới `0.930`). Tức là ngưỡng cao chỉ tắt luôn cache (hit rate = 0%) chứ không phân biệt được câu khác entity.
+3. Entity guard theo regex chữ số sẽ bỏ sót các khác biệt **không chứa số**, ví dụ: phủ định (`"có"` vs `"không"`, `"được"` vs `"không được"`), ngày tháng/mùa viết bằng chữ (`"chủ nhật"` vs `"thứ hai"`, `"tháng mười"`), tên sản phẩm/địa phương/hạng thành viên (`"VIP"` vs `"thường"`, `"Hà Nội"` vs `"TP.HCM"`), hoặc ngữ cảnh trạng thái theo user/thời gian hiện tại.
+4. Embedding thật (semantic/dense embedding) thường cho điểm similarity cao hơn ở các cặp paraphrase, **nhưng đồng thời cũng chấm điểm rất cao cho các cặp near-miss** vì hai câu dùng chung cấu trúc ngữ nghĩa và chỉ khác 1–2 token entity (`#48213` vs `#48291`). Do đó nếu không kết hợp slot/entity extraction & guard (hoặc cache key theo tenant/user/entity), bẫy near-miss vẫn nghiêm trọng ngay cả khi dùng embedding thật. *(Chưa đo trực tiếp bằng Gemini API do lab chạy offline không có `GEMINI_API_KEY`.)*
 
 ## Bài 6 · Log sampling
 
-1. 
-2. 
-3. 
-4. 
+1. Mức giảm volume đo được là **`5.9x`** (từ `50,000` log xuống `8,538` log; vẫn giữ **`98/98`** log `ERROR`, giảm chi phí giả lập 1M log/ngày từ `$2.10/ngày` xuống `$0.36/ngày`). Con số này thấp hơn mức `"10–100×"` trên slide vì trong tập giả lập có tới **`567/5,000` (`11.3%`)** trace rơi vào luật `must_keep_trace` (WARN 5%, slow > 10s 3%, ERROR 2%, expensive > $1 1%) nên được giữ 100% toàn bộ 10 log, cộng thêm giữ 10% INFO (chiếm 60% số log của các trace còn lại).
+2. Dùng chung một `bucket(trace_id)` giúp **giữ hoặc bỏ trọn vẹn cả trace** thay vì giữ rời rạc vài dòng log lẻ tẻ. Khi điều tra sự cố của một agent loop nhiều bước, kỹ sư cần nhìn thấy đủ chuỗi `Input -> Tool call -> Output` của cùng trace đó mới tái hiện được lỗi.
+3. Head sampling phải quyết định ngay lúc request mới bắt đầu nên không biết tương lai của trace. Do đó nó sẽ **bỏ sót** hầu hết các trace bình thường lúc đầu nhưng về sau mới chạy chậm quá `10s`, tiêu tốn vượt `$1`, hoặc phát sinh `ERROR`/`WARN` ở các bước agent loop phía sau (chỉ giữ lại ngẫu nhiên ~10% INFO / 1% DEBUG).
+4. Có thể giữ ngân sách log ổn định mà vẫn debug được pattern bình thường bằng cách: (a) **rule theo route/feature hoặc user/tenant** (bật sampling 100% tạm thời với TTL tự hết hạn cho một `feature`/`user_id` đang debug); (b) **quota/rate-limit cap** cho trace bình thường (ví dụ giảm nền xuống 1%–5% INFO, hoặc chỉ lấy mẫu đầy đủ `N` trace bình thường đầu tiên mỗi phút cho mỗi feature); (c) tăng sampling tạm thời cho **canary / phiên bản mới** vừa deploy.
 
 ## Bài 7 · Cut-validation gate
 
-1. 
-2. 
-3. 
-4. 
+1. Ứng viên rẻ nhất là **`100% Haiku 5.5`** (`$0.00049/resolved`, giảm **`-94%`** so với baseline `$0.00819`). Nó vẫn bị loại với 2 lỗi: **`eval_below_min`** (`0.818 < 0.90`) và **`eval_regression`** (`0.920 - 0.818 = 0.102 > 0.02`), tức cắt cost bằng cách hy sinh quá mức chất lượng giải quyết ticket.
+2. `self-hosted, scale-to-zero ban đêm` giữ nguyên `eval_score = 0.920` và giảm cost `-17%`, nhưng FAIL **`latency_p95`** (`9400 ms > 4000 ms`) và **`ttft_p95`** (`8900 ms > 800 ms`) do cold start. Để giữ phần lớn khoản tiết kiệm mà vẫn đạt SLO TTFT: giữ **tối thiểu 1 instance warm** (hoặc scale theo lịch giờ thấp điểm/pre-warm trước ca cao điểm), kết hợp **route tạm traffic cold-start sang API serverless** trong lúc model self-hosted đang khởi động.
+3. Vì một thay đổi gắn mác "tối ưu chi phí" mà không làm giảm `cost_per_resolved` (như `order ID lên đầu` làm cost **tăng `+11%`**, từ `$0.00819` lên `$0.00910` do trả write premium mà hit rate ~0%) là **tăng chi phí ròng** đồng thời cộng thêm độ phức tạp vận hành/rủi ro. Gate phải chặn các thay đổi vô hiệu hoặc phản tác dụng để tránh ship nhầm cấu hình gây lỗ lên production.
+4. Nên gắn `gate.py` vào **CI/CD pipeline trước khi merge/deploy** mọi thay đổi liên quan đến model, prompt layout, caching hoặc cấu hình router (kèm bước đánh giá trên shadow/canary traffic trước khi tăng tỷ lệ rollout). Quyền **override** chỉ nên dành cho tech lead / engineering owner cùng product hoặc FinOps lead ký duyệt rõ lý do, có **thời hạn hết hiệu lực (TTL) và kế hoạch rollback** (không để một người tự sửa code rồi tự bấm bypass).
